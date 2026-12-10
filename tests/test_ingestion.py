@@ -1,5 +1,6 @@
 import os
 import sys
+from datetime import date
 from decimal import Decimal
 
 # Keep the Spark driver and Python workers on the same interpreter.
@@ -8,8 +9,16 @@ os.environ["PYSPARK_DRIVER_PYTHON"] = sys.executable
 
 import pytest
 from pyspark.sql import SparkSession
-from pyspark.sql.types import DecimalType, IntegerType, StructField, StructType
+from pyspark.sql.types import (
+    DateType,
+    DecimalType,
+    IntegerType,
+    StringType,
+    StructField,
+    StructType,
+)
 
+from src.data_quality import validate_sales_data
 from src.ingestion import split_valid_records
 
 
@@ -80,3 +89,41 @@ def test_split_valid_records_handles_empty_clean_output(spark):
 
     assert clean_df.count() == 0
     assert invalid_df.count() == 2
+
+
+def test_validate_sales_data_reports_quality_metrics(spark):
+    schema = StructType(
+        [
+            StructField("order_id", IntegerType(), nullable=True),
+            StructField("customer", StringType(), nullable=True),
+            StructField("product", StringType(), nullable=True),
+            StructField("category", StringType(), nullable=True),
+            StructField("price", DecimalType(10, 2), nullable=True),
+            StructField("quantity", IntegerType(), nullable=True),
+            StructField("order_date", DateType(), nullable=True),
+        ]
+    )
+    rows = [
+        (1, "Ahmed", "Laptop", "Electronics", Decimal("10.00"), 2, date(2026, 12, 1)),
+        (2, "Mona", "Mouse", "Electronics", Decimal("0.00"), 1, date(2026, 12, 2)),
+        (2, None, "Keyboard", "Electronics", Decimal("20.00"), -1, date(2026, 12, 3)),
+        (3, "Omar", "Desk", "Furniture", Decimal("30.00"), 1, date(2026, 12, 4)),
+    ]
+    source_df = spark.createDataFrame(rows, schema=schema)
+
+    metrics = validate_sales_data(source_df)
+
+    assert metrics == {
+        "total_rows": 4,
+        "rows_with_nulls": 1,
+        "invalid_prices": 1,
+        "invalid_quantities": 1,
+        "duplicate_order_ids": 1,
+    }
+
+
+def test_validate_sales_data_rejects_missing_required_columns(spark):
+    source_df = spark.createDataFrame([(1,)], ["order_id"])
+
+    with pytest.raises(ValueError, match="Missing columns"):
+        validate_sales_data(source_df)
